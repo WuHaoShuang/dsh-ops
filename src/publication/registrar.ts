@@ -70,9 +70,7 @@ export async function acquire(ctx: Context, scope: object | undefined, name: str
   const root = ctx.root ?? ctx
   let scopes = roots.get(root)
   if (!scopes) { scopes = new Map(); roots.set(root, scopes) }
-  let names = scopes.get(scope)
-  if (!names) { names = new Map(); scopes.set(scope, names) }
-  const existing = names.get(name)
+  const existing = scopes.get(scope)?.get(name)
   if (existing) {
     if (existing.canonical !== canonical) throw new Error('Conflicting canonical publication definition')
     return existing.lease(ctx)
@@ -248,13 +246,18 @@ export async function acquire(ctx: Context, scope: object | undefined, name: str
       },
     }
   } }
+  // Only a local entry owns a scope key. Inherited leases never need a child table.
+  const names = scopes.get(scope) ?? new Map<string, Entry>()
   const close = () => {
     if (closed) return
     closed = true
     const remaining = [...grants]
     grants.clear()
     for (const grant of remaining) cancelGrant(grant)
-    if (names!.get(name) === entry) names!.delete(name)
+    if (names.get(name) === entry) {
+      names.delete(name)
+      if (names.size === 0 && scopes.get(scope) === names) scopes.delete(scope)
+    }
     const errors: unknown[] = []
     attempt(errors, unwatch)
     attempt(errors, withdraw)
@@ -262,7 +265,13 @@ export async function acquire(ctx: Context, scope: object | undefined, name: str
     finish(errors)
   }
   names.set(name, entry)
-  ctx.effect(() => close)
-  refresh()
-  return entry.lease(ctx)
+  scopes.set(scope, names)
+  try {
+    ctx.effect(() => close)
+    refresh()
+    return entry.lease(ctx)
+  } catch (error) {
+    close()
+    throw error
+  }
 }

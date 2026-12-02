@@ -1,3 +1,4 @@
+import { queryObjects } from 'node:v8'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { outcomeSchema } from '../lib/projections/ptc/schema.js'
 import { acquire } from '../lib/publication/registrar.js'
@@ -198,6 +199,25 @@ await test('entitlement snapshots prevent silent A to B transfer and expansion',
   } finally { steps.forEach(s => s.dispose()); await shutdown(ctx) }
 })
 
+await test('failed initial source lookup leaves the same scope and name available to a new canonical', async () => {
+  const { ctx } = await bootHost({ withTools: false })
+  try {
+    const fault = new Error('injected initial source lookup failure')
+    let fail = true
+    ctx.provide('tools', { definitions() {
+      if (fail) throw fault
+      return []
+    } })
+    const agent = agentScope(ctx, 'initialization-rollback')
+    await assert.rejects(acquire(agent.ctx, agent, name, canonical),
+      error => error === fault || (error instanceof AggregateError && error.errors.includes(fault)))
+    fail = false
+    const replacement = await acquire(agent.ctx, agent, name, { ...canonical })
+    await replacement.ready()
+    replacement.dispose()
+  } finally { await shutdown(ctx) }
+})
+
 await test('failed refresh rolls back membership and throwing cancels do not stop cleanup', async () => {
   const { ctx, tools } = await bootHost()
   try {
@@ -254,6 +274,53 @@ await test('descendant leases retain their source owner, dispatch and ancestor r
     first.dispose()
   } finally { steps.forEach(s => s.dispose()); await shutdown(ctx) }
 })
+
+for (const kind of ['inherited-only', 'last local tool']) {
+  await test(`disposed ${kind} child is collectible while its root and parent stay live`, async () => {
+    const { ctx, tools } = await bootHost()
+    try {
+      const parent = agentScope(ctx, 'parent')
+      const inherits = kind === 'inherited-only'
+      const publisher = inherits ? parent : agentScope(ctx, 'sibling', parent)
+      const survivor = await acquire(publisher.ctx, publisher, name, canonical)
+      survivor.grant(grant(publisher, 'survivor'))
+
+      // Only the retiring scope key has this prototype. Let the helper's stack
+      // unwind so neither the fixture nor its lease holds the key during GC.
+      class RetiringChild {}
+      async function retireChild() {
+        const child = new RetiringChild()
+        child.id = 'retiring'; child.session = { id: child.id }
+        const scope = createScope(ctx, child, { parent }); child.ctx = scope.ctx
+        const lease = await acquire(child.ctx, child, name, canonical)
+        // An inherited-only acquire must not retain even a child that never
+        // grants or rotates its parent's published definition.
+        if (!inherits) lease.grant(grant(child, 'retiring'))
+        assert.ok(tools.get(name, child))
+        assert.equal(tools.get(name, child) === tools.get(name, publisher), inherits)
+        if (!inherits) {
+          // Closing another name in the child must not discard its still-live entry.
+          const other = await acquire(child.ctx, child, `${name}_other`, canonical)
+          other.dispose()
+          await assert.rejects(acquire(child.ctx, child, name, { ...canonical }), /Conflicting canonical/)
+        }
+        assert.ok(queryObjects(RetiringChild) > 0, 'the probe must see the live scope key')
+        lease.dispose()
+        await scope.dispose()
+      }
+      await retireChild()
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(queryObjects(RetiringChild), 0, 'full GC must release the retired scope key')
+
+      // Check the live entry is still indexed and dispatches after collection.
+      parent.ctx.fiber.assertActive()
+      await assert.rejects(acquire(publisher.ctx, publisher, name, { ...canonical }), /Conflicting canonical/)
+      const result = await executeCall(ctx, { agent: publisher, name, arguments: {}, callId: 'survivor' })
+      assert.deepEqual(result.value, { source: 'survivor' })
+      survivor.dispose()
+    } finally { await shutdown(ctx) }
+  })
+}
 
 await test('source context unload cancels all leases even after parent lease release', async () => {
   const { ctx, tools } = await bootHost()

@@ -7,6 +7,9 @@ this package adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+- The tool publication registrar no longer creates empty index entries for scopes that only inherit tools. Closing the last local publication removes its scope key without affecting other names or active leases.
+- 工具发布注册表不再为仅继承工具的作用域创建空索引。最后一个本地工具注册关闭时移除对应作用域的键，不影响其他名称和仍有效的租约。
+
 ## [0.5.5] — 2026-11-13 — Patch release
 
 - Replace the `global.forceDefaultOpsPtc` switch with one explicit action: the row's detail page carries a **Make OPS (PTC) the default** button that writes `selectedDefault: ops-ptc` once and answers `applied`/`no-update`/`unavailable`/`failed`. Apply, remount and unload no longer write the default, so a preset chosen on the settings page is not overridden on the next apply, and a saved `global.forceDefaultOpsPtc` key still loads with no effect.
